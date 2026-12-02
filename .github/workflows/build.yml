@@ -1,0 +1,36 @@
+name: Build DeepSpoof Dylib
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Compile DeepSpoof.dylib (arm64)
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=15.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -install_name @executable_path/Frameworks/DeepSpoof.dylib \
+            -framework Foundation \
+            -framework UIKit \
+            -framework AdSupport \
+            fishhook.c DeepSpoof.m \
+            -o DeepSpoof.dylib
+          codesign -f -s - DeepSpoof.dylib
+
+      - name: Upload DeepSpoof.dylib Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeepSpoof-arm64
+          path: DeepSpoof.dylib
