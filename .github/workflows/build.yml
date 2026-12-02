@@ -33,4 +33,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DeepSpoof-arm64
-          path: DeepSpoof.dylib
+          path: DeepSpoof.dylib 
