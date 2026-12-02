@@ -59,11 +59,11 @@ static int prepend_rebindings(struct rebindings_entry **rebindings_head,
   return 0;
 }
 
-static vm_prot_t get_protection(void *sectionStart) {
+static vm_prot_t get_protection(vm_address_t addr) {
   mach_port_t task = mach_task_self();
   vm_size_t size = 0;
-  vm_address_t address = (vm_address_t)sectionStart;
-  memory_object_name_t object;
+  vm_address_t address = addr;
+  memory_object_name_t object = MACH_PORT_NULL;
 #if __LP64__
   mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
   vm_region_basic_info_data_64_t info;
@@ -94,19 +94,45 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
   uint32_t *indirect_symbol_indices = indirect_symtab + section->reserved1;
   void **indirect_symbol_bindings = (void **)((uintptr_t)slide + section->addr);
 
-  vm_prot_t old_protection = get_protection(indirect_symbol_bindings);
-  bool need_protect = ((old_protection & VM_PROT_WRITE) == 0);
-  vm_address_t page_start = (vm_address_t)indirect_symbol_bindings & ~(vm_page_size - 1);
-  vm_size_t page_len = (((vm_address_t)indirect_symbol_bindings + (vm_size_t)section->size) - page_start + vm_page_size - 1) & ~(vm_page_size - 1);
+  vm_address_t start_addr = (vm_address_t)indirect_symbol_bindings;
+  vm_address_t end_addr = start_addr + (vm_size_t)section->size;
+  vm_address_t page_start = start_addr & ~(vm_page_size - 1);
+  vm_address_t page_end = (end_addr + vm_page_size - 1) & ~(vm_page_size - 1);
 
-  if (need_protect) {
-    kern_return_t err = vm_protect(mach_task_self(), page_start, page_len, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    if (err != KERN_SUCCESS) {
-      return;
+  size_t num_pages = (page_end - page_start) / vm_page_size;
+  if (num_pages == 0 || num_pages > 64) {
+    return;
+  }
+
+  vm_prot_t orig_prots[64];
+  bool changed_pages[64];
+
+  for (size_t p = 0; p < num_pages; p++) {
+    vm_address_t cur_page = page_start + (p * vm_page_size);
+    orig_prots[p] = get_protection(cur_page);
+    changed_pages[p] = false;
+
+    if ((orig_prots[p] & VM_PROT_WRITE) == 0) {
+      kern_return_t err = vm_protect(mach_task_self(), cur_page, vm_page_size, false,
+                                     VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+      if (err != KERN_SUCCESS) {
+        err = vm_protect(mach_task_self(), cur_page, vm_page_size, false,
+                         VM_PROT_READ | VM_PROT_WRITE);
+      }
+      if (err != KERN_SUCCESS) {
+        for (size_t r = 0; r < p; r++) {
+          if (changed_pages[r]) {
+            vm_protect(mach_task_self(), page_start + (r * vm_page_size), vm_page_size, false, orig_prots[r]);
+          }
+        }
+        return;
+      }
+      changed_pages[p] = true;
     }
   }
 
-  for (uint32_t i = 0; i < section->size / sizeof(void *); i++) {
+  uint32_t count = (uint32_t)(section->size / sizeof(void *));
+  for (uint32_t i = 0; i < count; i++) {
     uint32_t symtab_index = indirect_symbol_indices[i];
     if (symtab_index == INDIRECT_SYMBOL_ABS || symtab_index == INDIRECT_SYMBOL_LOCAL ||
         symtab_index == (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) {
@@ -119,7 +145,9 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
     while (cur) {
       for (size_t j = 0; j < cur->rebindings_nel; j++) {
         if (symbol_name_longer_than_1 && strcmp(&symbol_name[1], cur->rebindings[j].name) == 0) {
-          if (cur->rebindings[j].replaced != NULL && indirect_symbol_bindings[i] != cur->rebindings[j].replacement) {
+          if (cur->rebindings[j].replaced != NULL &&
+              *(cur->rebindings[j].replaced) == NULL &&
+              indirect_symbol_bindings[i] != cur->rebindings[j].replacement) {
             *(cur->rebindings[j].replaced) = indirect_symbol_bindings[i];
           }
           indirect_symbol_bindings[i] = cur->rebindings[j].replacement;
@@ -131,8 +159,11 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
   symbol_loop:;
   }
 
-  if (need_protect) {
-    vm_protect(mach_task_self(), page_start, page_len, 0, old_protection);
+  for (size_t p = 0; p < num_pages; p++) {
+    if (changed_pages[p]) {
+      vm_address_t cur_page = page_start + (p * vm_page_size);
+      vm_protect(mach_task_self(), cur_page, vm_page_size, false, orig_prots[p]);
+    }
   }
 }
 
