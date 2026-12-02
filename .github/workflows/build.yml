@@ -21,16 +21,23 @@ jobs:
             -miphoneos-version-min=15.0 \
             -dynamiclib \
             -fobjc-arc \
+            -O2 \
+            -Wall -Wextra -Wno-unused-parameter \
             -install_name @executable_path/Frameworks/DeepSpoof.dylib \
             -framework Foundation \
             -framework UIKit \
+            -framework CoreGraphics \
             -framework AdSupport \
+            -framework Security \
             fishhook.c DeepSpoof.m \
             -o DeepSpoof.dylib
           codesign -f -s - DeepSpoof.dylib
+          file DeepSpoof.dylib
+          otool -L DeepSpoof.dylib
+          codesign -dv DeepSpoof.dylib
 
       - name: Upload DeepSpoof.dylib Artifact
         uses: actions/upload-artifact@v4
         with:
           name: DeepSpoof-arm64
-          path: DeepSpoof.dylib 
+          path: DeepSpoof.dylib
